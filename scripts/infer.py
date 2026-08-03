@@ -5,14 +5,15 @@ cropped, classifies the crop with a trained YOLO classification model,
 and draws the ROI box + predicted label back onto the original image.
 
 ROI crop box selection:
-  1. If the image's filename matches a known recording session (see
-     data/session_crops.json, written by crop_roi.py), reuse that
-     session's calibrated crop box. This is the robust path, since it
-     was derived from a whole session's median image.
-  2. Otherwise (a genuinely new/unseen image) fall back to detecting the
+  1. Reuse the static crop box calibrated on the whole training set (see
+     data/roi_calib.json, written by crop_roi.py), as long as this image
+     has the same resolution as the training frames. This is the robust
+     path, since it was derived from a median image built across many
+     frames.
+  2. Otherwise (e.g. an unexpected resolution) fall back to detecting the
      gripper span directly on this single frame. This is less robust
      (see crop_roi.py's docstring for why) but is a reasonable
-     best-effort default for one-off test images.
+     best-effort default.
 
 Usage:
     python scripts/infer.py path/to/image.png
@@ -24,21 +25,19 @@ import json
 from pathlib import Path
 
 import cv2
+import numpy as np
 
-from crop_roi import crop_box_from_span, detect_gripper_x_span, session_key
+from crop_roi import crop_box_from_span, detect_gripper_x_span
 
 
-def get_crop_box(img_path: Path, img_w: int, img_h: int, crops_json: Path, pad: float, min_width_frac: float):
-    key = session_key(img_path)
-    if crops_json.exists():
-        sessions = json.loads(crops_json.read_text())
-        entry = sessions.get(key)
-        if entry is not None and entry["img_w"] == img_w and entry["img_h"] == img_h:
-            print(f"using calibrated crop box for session {key}")
-            return entry["x_start"], entry["x_end"]
+def get_crop_box(img: np.ndarray, img_w: int, img_h: int, roi_json: Path, pad: float, min_width_frac: float):
+    if roi_json.exists():
+        roi = json.loads(roi_json.read_text())
+        if roi["img_w"] == img_w and roi["img_h"] == img_h:
+            print("using calibrated static ROI crop box")
+            return roi["x_start"], roi["x_end"]
 
-    print(f"no calibrated crop box for session '{key}' (or resolution mismatch); detecting from this frame")
-    img = cv2.imread(str(img_path))
+    print(f"no calibrated ROI box (missing {roi_json} or resolution mismatch); detecting from this frame")
     span = detect_gripper_x_span(img)
     return crop_box_from_span(span, img_w, pad, min_width_frac)
 
@@ -49,7 +48,7 @@ def main() -> None:
     parser.add_argument(
         "--model", type=Path, default=Path("runs/classify/grasp_success/weights/best.pt"), help="Trained YOLO cls weights"
     )
-    parser.add_argument("--crops-json", type=Path, default=Path("data/session_crops.json"))
+    parser.add_argument("--roi-json", type=Path, default=Path("data/roi_calib.json"))
     parser.add_argument("--pad", type=float, default=1.5, help="Padding factor, used only for the fallback path")
     parser.add_argument("--min-width-frac", type=float, default=0.35, help="Used only for the fallback path")
     parser.add_argument("--out", type=Path, default=None, help="Where to save the annotated image (default: <image>_pred.png)")
@@ -65,7 +64,7 @@ def main() -> None:
         raise SystemExit(f"Could not read image: {args.image}")
     h, w = img.shape[:2]
 
-    x_start, x_end = get_crop_box(args.image, w, h, args.crops_json, args.pad, args.min_width_frac)
+    x_start, x_end = get_crop_box(img, w, h, args.roi_json, args.pad, args.min_width_frac)
     crop = img[:, x_start:x_end]
 
     from ultralytics import YOLO

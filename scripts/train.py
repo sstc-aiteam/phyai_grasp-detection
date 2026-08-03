@@ -4,7 +4,7 @@ Thin wrapper around the Ultralytics API so hyperparameters are easy to see
 and change. Equivalent to running the `yolo classify train` CLI directly.
 
 Usage:
-    python scripts/train.py [--data data/classify] [--model yolo11n-cls.pt]
+    python scripts/train.py [--data data/classify] [--model yolo26n-cls.pt]
                              [--epochs 100] [--imgsz 224]
 """
 
@@ -17,7 +17,7 @@ from ultralytics import YOLO
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=Path("data/classify"))
-    parser.add_argument("--model", default="yolo11n-cls.pt", help="Base checkpoint to fine-tune from")
+    parser.add_argument("--model", default="yolo26n-cls.pt", help="Base checkpoint to fine-tune from")
     parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--imgsz", type=int, default=224)
     parser.add_argument("--batch", type=int, default=8)

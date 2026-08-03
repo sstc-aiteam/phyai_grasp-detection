@@ -1,20 +1,23 @@
-"""Auto-crop the gripper ROI out of raw camera frames.
+"""Crop the gripper ROI out of raw camera frames.
 
-The camera is fixed within a recording session and always looks up at a
-two-finger gripper that hangs roughly in the horizontal center of the
-frame. Different sessions (identified by capture date in the filename)
-can have slightly different camera mounting/framing.
+The camera is fixed and always looks up at a two-finger gripper that hangs
+roughly in the horizontal center of the frame. Held objects sometimes
+occlude a finger, and mirror/cable/shadow clutter in the background is
+just as dark as the gripper, so a naive per-frame "find the dark pixels"
+crop is unreliable. Instead we:
 
-A naive per-frame "find the dark pixels" crop is unreliable here: held
-objects sometimes occlude a finger, and mirror/cable/shadow clutter in
-the background is just as dark as the gripper. So instead we:
+  1. Build a median image across all frames in image_src -> transient held
+     objects mostly wash out while the static gripper structure stays
+     sharp.
+  2. Detect the gripper's horizontal span once from that clean median.
+  3. Turn it into a single padded crop box (full height, centered on the
+     detected span) and save it to data/roi_calib.json.
+  4. Apply that one static box to every frame.
 
-  1. Group frames by session (capture date).
-  2. Build a median image per session -> transient held objects mostly
-     wash out while the static gripper structure stays sharp.
-  3. Detect the gripper's horizontal span once from that clean median.
-  4. Apply one padded, session-specific crop box to every frame in the
-     session (full height, centered on the detected span).
+The crop box is derived purely from pixel content, never from filenames,
+capture session, or frame number -- test-time images won't carry any of
+that metadata. Using one fixed box for every image also means every crop
+comes out the same size, which is what the classifier expects.
 
 Usage:
     python scripts/crop_roi.py [--src image_src] [--dst data/roi_crops] [--pad 1.5]
@@ -22,19 +25,10 @@ Usage:
 
 import argparse
 import json
-import re
-from collections import defaultdict
 from pathlib import Path
 
 import cv2
 import numpy as np
-
-SESSION_RE = re.compile(r"rgb_(\d{8})_")
-
-
-def session_key(path: Path) -> str:
-    m = SESSION_RE.match(path.name)
-    return m.group(1) if m else "unknown"
 
 
 def detect_gripper_x_span(
@@ -94,10 +88,10 @@ def main() -> None:
         "--min-width-frac", type=float, default=0.35, help="Minimum crop width as a fraction of image width"
     )
     parser.add_argument(
-        "--crops-json",
+        "--roi-json",
         type=Path,
-        default=Path("data/session_crops.json"),
-        help="Where to save per-session crop boxes, so infer.py can reuse them without re-deriving a median image",
+        default=Path("data/roi_calib.json"),
+        help="Where to save the static ROI crop box, so infer.py can reuse it on new images",
     )
     args = parser.parse_args()
 
@@ -107,29 +101,22 @@ def main() -> None:
     if not files:
         raise SystemExit(f"No .png files found in {args.src}")
 
-    groups: dict[str, list[Path]] = defaultdict(list)
-    for f in files:
-        groups[session_key(f)].append(f)
+    imgs = [cv2.imread(str(f)) for f in files]
+    median = np.median(np.stack(imgs, axis=0), axis=0).astype(np.uint8)
+    span = detect_gripper_x_span(median)
+    h, w = median.shape[:2]
+    x_start, x_end = crop_box_from_span(span, w, args.pad, args.min_width_frac)
+    print(f"{len(files)} frames, detected span={span}, static crop=[{x_start}:{x_end}]")
 
-    session_crops: dict[str, dict] = {}
-    for key, group_files in groups.items():
-        imgs = [cv2.imread(str(f)) for f in group_files]
-        median = np.median(np.stack(imgs, axis=0), axis=0).astype(np.uint8)
-        span = detect_gripper_x_span(median)
-        h, w = median.shape[:2]
-        x_start, x_end = crop_box_from_span(span, w, args.pad, args.min_width_frac)
-        print(f"session {key}: {len(group_files)} frames, detected span={span}, crop=[{x_start}:{x_end}]")
-        session_crops[key] = {"x_start": x_start, "x_end": x_end, "img_w": w, "img_h": h}
+    for f, img in zip(files, imgs):
+        crop = img[:, x_start:x_end]
+        cv2.imwrite(str(args.dst / f.name), crop)
 
-        for f, img in zip(group_files, imgs):
-            crop = img[:, x_start:x_end]
-            out_path = args.dst / f.name
-            cv2.imwrite(str(out_path), crop)
-
-    args.crops_json.parent.mkdir(parents=True, exist_ok=True)
-    with args.crops_json.open("w") as f:
-        json.dump(session_crops, f, indent=2)
-    print(f"saved session crop boxes to {args.crops_json}")
+    roi = {"x_start": x_start, "x_end": x_end, "img_w": w, "img_h": h}
+    args.roi_json.parent.mkdir(parents=True, exist_ok=True)
+    with args.roi_json.open("w") as f:
+        json.dump(roi, f, indent=2)
+    print(f"saved static ROI crop box to {args.roi_json}")
 
 
 if __name__ == "__main__":
