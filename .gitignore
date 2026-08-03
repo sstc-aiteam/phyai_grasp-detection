@@ -1,0 +1,9 @@
+data/roi_crops/
+data/classify/
+runs/
+*.pt
+__pycache__/
+
+.azad/
+.claude/
+
