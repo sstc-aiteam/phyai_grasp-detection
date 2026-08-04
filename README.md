@@ -25,6 +25,16 @@ the gripper.
    stratified per class so both classes appear in validation.
 5. **`scripts/train.py`** — fine-tunes a YOLO classification model
    (`yolo26n-cls.pt` by default) on `data/classify/`.
+6. **`scripts/infer.py`** — runs inference on a new raw image: crops the
+   ROI, classifies it, and saves an annotated copy with the ROI box and
+   predicted label drawn on it.
+7. **`scripts/append_data.py`** — grows the dataset from a new raw-frame
+   directory captured with the same fixed camera: reuses the existing
+   static ROI crop (never recalibrated), pseudo-labels each crop with a
+   trained model, and appends the results to `data/roi_crops/` and
+   `data/labels.csv`. Pseudo-labels aren't verified ground truth — spot
+   check low-confidence predictions (printed at the end) before
+   re-running `make_dataset.py`/`train.py`.
 
 ## Usage
 
@@ -60,19 +70,30 @@ gripper span directly on that single frame (less robust — see
 `crop_roi.py`'s docstring) using the `--pad`/`--min-width-frac` knobs from
 `crop_roi.py`.
 
+To grow the dataset from a new batch of raw frames (same fixed camera),
+crop + pseudo-label them with a trained model, then re-split and re-train:
+
+```bash
+python scripts/append_data.py image_src-2   # -> data/roi_crops/, data/labels.csv
+python scripts/make_dataset.py
+python scripts/train.py --epochs 100
+```
+
 ## Known limitations
 
-- **31 labeled images total** (13 fail / 18 success, ~24 train / 7 val
-  after splitting). This is far too little data for a classifier that
-  will generalize to new objects, lighting, or gripper positions — treat
-  the current pipeline as scaffolding to validate the approach, not a
-  production model. Training accuracy will look deceptively perfect
-  (the model can memorize 24 images); trust it only as a sanity check
-  that the pipeline runs end-to-end.
-- Labels were assigned by visually inspecting each frame (see
-  `data/labels.csv`); there's no independent ground truth. Three frames
-  where an object floated in the background, detached from the fingers,
-  were labeled `fail`, since the object wasn't actually held.
+- **319 labeled images total** (298 fail / 21 success, split into 238/17
+  train and 60/4 val). The classes are heavily imbalanced (~14:1
+  fail:success) and val only has 4 `success` examples, so val metrics on
+  `success` are noisy — a model that always predicts `fail` would score
+  ~93% overall accuracy. Treat per-class recall, not overall accuracy, as
+  the metric that matters, and keep collecting `success` examples.
+- Most labels beyond the original hand-labeled set are **pseudo-labels**
+  from `scripts/append_data.py` (a trained model's predictions, not
+  independent ground truth) — spot check low-confidence rows flagged by
+  that script. The original hand-labeled frames were assigned by visually
+  inspecting each one (see `data/labels.csv`); three frames where an
+  object floated in the background, detached from the fingers, were
+  labeled `fail`, since the object wasn't actually held.
 - The crop box is calibrated once from a median across **all** frames in
   `image_src/`, then applied statically to every image (train and test
   alike) — it does not depend on filename, session, or camera
